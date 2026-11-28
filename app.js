@@ -1,5 +1,9 @@
+ 'use strict';
 
-'use strict';
+const WORKER_URL =
+  'https://rapid-credit-41d6.solnik110572.workers.dev';
+
+const SITE_KEY = '0x4AAAAAAGXbcbWzcAs5NjTU';
 
 const questions = [
   ['Какая форма кухни вам нужна?', ['Прямая', 'Угловая', 'П-образная', 'С островом', 'Пока не определились']],
@@ -19,6 +23,9 @@ let unknown = false;
 let phone = '';
 let consent = false;
 let contactMethod = '';
+let widgetId = null;
+let turnstileToken = '';
+let sending = false;
 
 const $ = id => document.getElementById(id);
 
@@ -30,7 +37,50 @@ const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({
   "'": '&#39;'
 }[c]));
 
+function removeWidget() {
+  if (widgetId !== null && window.turnstile) {
+    window.turnstile.remove(widgetId);
+  }
+  widgetId = null;
+  turnstileToken = '';
+}
+
+function mountWidget() {
+  if (!window.turnstile) {
+    $('error').textContent =
+      'Защита не загрузилась. Проверьте интернет и обновите страницу.';
+    return;
+  }
+
+  try {
+    widgetId = window.turnstile.render('#turnstile-box', {
+      sitekey: SITE_KEY,
+      action: 'kitchen_lead',
+      language: 'ru',
+      theme: 'auto',
+      callback: token => {
+        turnstileToken = token;
+        $('error').textContent = '';
+      },
+      'expired-callback': () => {
+        turnstileToken = '';
+        $('error').textContent =
+          'Время проверки истекло. Пройдите её повторно.';
+      },
+      'error-callback': () => {
+        turnstileToken = '';
+        $('error').textContent =
+          'Ошибка проверки безопасности. Попробуйте ещё раз.';
+      }
+    });
+  } catch {
+    $('error').textContent =
+      'Не удалось загрузить проверку безопасности.';
+  }
+}
+
 $('start').addEventListener('click', () => {
+  if (sending) return;
   $('quiz').hidden = false;
   step = 0;
   render();
@@ -38,10 +88,17 @@ $('start').addEventListener('click', () => {
 });
 
 $('back').addEventListener('click', () => {
+  if (sending) return;
+
+  if (step === 7 && $('person')) {
+    save();
+  }
+
   if (step > 0) {
     step--;
     render();
   } else {
+    removeWidget();
     $('quiz').hidden = true;
     $('home').scrollIntoView();
   }
@@ -50,7 +107,8 @@ $('back').addEventListener('click', () => {
 $('next').addEventListener('click', next);
 
 function numWalls() {
-  return answers[0] === 'Угловая' ? 2 : answers[0] === 'П-образная' ? 3 : 1;
+  return answers[0] === 'Угловая' ? 2 :
+    answers[0] === 'П-образная' ? 3 : 1;
 }
 
 function save() {
@@ -81,8 +139,11 @@ function valid() {
   }
 
   if (step === 7) {
+    const digits = phone.replace(/\D/g, '');
+
     return answers[7].length > 0 &&
-      phone.replace(/\D/g, '').length >= 10 &&
+      digits.length >= 10 &&
+      digits.length <= 15 &&
       Boolean(contactMethod) &&
       consent;
   }
@@ -90,42 +151,14 @@ function valid() {
   return Boolean(answers[step].trim());
 }
 
-const fieldNames = {
-  form: 'Форма кухни',
-  dimensions: 'Размеры кухни',
-  facades: 'Материал фасадов',
-  appliances: 'Встроенная техника',
-  budget: 'Бюджет',
-  timing: 'Сроки',
-  city: 'Населённый пункт',
-  name: 'Ваше имя',
-  phone: 'Телефон',
-  contactMethod: 'Способ связи'
-};
-
-
-function renderSummary(payload) {
-  return '<div class="summary">' +
-    '<h3>Ваши ответы</h3>' +
-    Object.entries(payload)
-      .filter(([key]) => key !== 'consent')
-      .map(([key, value]) =>
-        '<div style="padding:10px 0;border-bottom:1px solid #e5e7eb;">' +
-        '<span style="display:inline;color:#238447;font-weight:700;">' +
-        escapeHtml(fieldNames[key] || key) +
-        ':</span> ' +
-        '<span style="display:inline;color:#222;">' +
-        escapeHtml(value) +
-        '</span></div>'
-      ).join('') +
-    '</div>';
-}
-
 async function next() {
+  if (sending) return;
+
   save();
 
   if (!valid()) {
-    $('error').textContent = 'Пожалуйста, заполните ответ перед продолжением.';
+    $('error').textContent =
+      'Пожалуйста, заполните ответ перед продолжением.';
     return;
   }
 
@@ -135,9 +168,21 @@ async function next() {
     return;
   }
 
+  if (!turnstileToken) {
+    $('error').textContent =
+      'Дождитесь завершения проверки безопасности.';
+
+    if (widgetId === null && window.turnstile) {
+      mountWidget();
+    }
+
+    return;
+  }
+
   const payload = {
     form: answers[0],
-    dimensions: unknown ? 'Неизвестны' : dimensions.slice(0, numWalls()).join(' × ') + ' мм',
+    dimensions: unknown ? 'Неизвестны' :
+      dimensions.slice(0, numWalls()).join(' × ') + ' мм',
     facades: answers[2],
     appliances: answers[3],
     budget: answers[4],
@@ -146,64 +191,85 @@ async function next() {
     name: answers[7],
     phone,
     contactMethod,
-    consent
+    consent,
+    turnstileToken
   };
 
+  sending = true;
   $('next').disabled = true;
+  $('back').disabled = true;
+  $('next').textContent = 'Отправляем...';
   $('error').textContent = '';
 
   try {
-    const res = await fetch('/api/lead', {
+    const res = await fetch(WORKER_URL, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json'
+      },
       body: JSON.stringify(payload)
     });
 
     const data = await res.json();
 
-    if (!res.ok) {
-      throw Error(data.error || 'Не удалось отправить заявку');
+    if (!res.ok || data.ok !== true) {
+      throw new Error('Ошибка отправки');
     }
 
+    removeWidget();
+
     $('answer').innerHTML =
-      '<h3>Заявка отправлена!</h3><p>Мы получили ваши ответы.</p>';
+      '<h3>Заявка отправлена!</h3>' +
+      '<p>Мы получили ваши ответы и свяжемся с вами выбранным способом.</p>';
+
     $('next').hidden = true;
     $('back').textContent = 'Назад';
 
-  } catch (e) {
-    $('answer').innerHTML =
-      '<div class="demo">' +
-        '<strong>Демонстрационный режим</strong>' +
-        '<p>Заявка не отправлена в Telegram. Для настоящей отправки требуется настроить сервер и секретный токен бота.</p>' +
-      '</div>' +
-      renderSummary(payload);
+  } catch {
+    $('error').textContent =
+      'Не удалось подтвердить отправку заявки. ' +
+      'Ваши ответы сохранены на этой странице. ' +
+      'Попробуйте отправить заявку повторно.';
 
-    $('next').hidden = true;
-    $('back').textContent = 'Изменить ответы';
+    turnstileToken = '';
+
+    if (widgetId !== null && window.turnstile) {
+      window.turnstile.reset(widgetId);
+    }
 
   } finally {
+    sending = false;
     $('next').disabled = false;
+    $('back').disabled = false;
+    $('next').textContent = 'Отправить заявку';
   }
 }
 
 function render() {
+  removeWidget();
+
   const [title, options] = questions[step];
 
   $('progressLabel').textContent = 'Шаг ' + (step + 1) + ' из 8';
-  $('progressPercent').textContent = Math.round((step + 1) * 12.5) + '%';
-  $('progressFill').style.width = ((step + 1) * 12.5) + '%';
+  $('progressPercent').textContent =
+    Math.round((step + 1) * 12.5) + '%';
+  $('progressFill').style.width =
+    ((step + 1) * 12.5) + '%';
   $('question').textContent = title;
   $('error').textContent = '';
   $('next').hidden = false;
-  $('next').textContent = step === 7 ? 'Отправить заявку' : 'Далее →';
+  $('next').textContent =
+    step === 7 ? 'Отправить заявку' : 'Далее →';
   $('back').textContent = 'Назад';
 
   let html = '';
 
   if (options.length) {
     html = options.map(opt =>
-      '<label class="option ' + (answers[step] === opt ? 'selected' : '') + '">' +
-        '<input type="radio" name="option" value="' + escapeHtml(opt) + '" ' +
+      '<label class="option ' +
+        (answers[step] === opt ? 'selected' : '') + '">' +
+        '<input type="radio" name="option" value="' +
+        escapeHtml(opt) + '" ' +
         (answers[step] === opt ? 'checked' : '') + '>' +
         '<span>' + escapeHtml(opt) + '</span>' +
       '</label>'
@@ -260,7 +326,9 @@ function render() {
       (consent ? 'checked' : '') +
       '> Согласен на обработку персональных данных для связи по заявке</label>' +
 
-      '<p class="hint">До настройки Telegram заявки не отправляются. Для тестирования используйте вымышленные данные.</p>';
+      '<p class="hint">Сайт проходит тестирование. Используйте вымышленные данные.</p>' +
+
+      '<div id="turnstile-box" style="margin-top:16px;"></div>';
   }
 
   $('answer').innerHTML = html;
@@ -280,5 +348,9 @@ function render() {
       unknown = $('unknown').checked;
       render();
     });
+  }
+
+  if (step === 7) {
+    mountWidget();
   }
 }
