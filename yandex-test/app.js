@@ -211,7 +211,7 @@ async function next() {
 
     const data = await res.json();
 
-    if (!res.ok || data.ok !== true) {
+        if (!res.ok || data.success !== true)  {
       throw new Error('Ошибка отправки');
     }
 
