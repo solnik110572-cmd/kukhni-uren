@@ -1,9 +1,9 @@
- 'use strict';
+'use strict';
 
-const WORKER_URL =
-  'https://rapid-credit-41d6.solnik110572.workers.dev';
+const FUNCTION_URL =
+  'https://functions.yandexcloud.net/d4en8edca846dfb2teh7';
 
-const SITE_KEY = '0x4AAAAAAGXbcbWzcAs5NjTU';
+const SITE_KEY = 'ysc1_5LepW2FXPeJVTqZy34ACC4CioZzfw7Evrtjstf9l30fdeafb';
 
 const questions = [
   ['Какая форма кухни вам нужна?', ['Прямая', 'Угловая', 'П-образная', 'С островом', 'Пока не определились']],
@@ -24,8 +24,9 @@ let phone = '';
 let consent = false;
 let contactMethod = '';
 let widgetId = null;
-let turnstileToken = '';
+let captchaToken = '';
 let sending = false;
+let completed = false;
 
 const $ = id => document.getElementById(id);
 
@@ -38,40 +39,32 @@ const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({
 }[c]));
 
 function removeWidget() {
-  if (widgetId !== null && window.turnstile) {
-    window.turnstile.remove(widgetId);
+  if (widgetId !== null && window.smartCaptcha) {
+    window.smartCaptcha.destroy(widgetId);
   }
   widgetId = null;
-  turnstileToken = '';
+  captchaToken = '';
 }
 
 function mountWidget() {
-  if (!window.turnstile) {
+  if (!window.smartCaptcha) {
     $('error').textContent =
       'Защита не загрузилась. Проверьте интернет и обновите страницу.';
     return;
   }
 
   try {
-    widgetId = window.turnstile.render('#turnstile-box', {
+    widgetId = window.smartCaptcha.render('smartcaptcha-box', {
       sitekey: SITE_KEY,
-      action: 'kitchen_lead',
-      language: 'ru',
-      theme: 'auto',
+      hl: 'ru',
       callback: token => {
-        turnstileToken = token;
+        captchaToken = token;
         $('error').textContent = '';
-      },
-      'expired-callback': () => {
-        turnstileToken = '';
-        $('error').textContent =
-          'Время проверки истекло. Пройдите её повторно.';
-      },
-      'error-callback': () => {
-        turnstileToken = '';
-        $('error').textContent =
-          'Ошибка проверки безопасности. Попробуйте ещё раз.';
       }
+    });
+    window.smartCaptcha.subscribe(widgetId, 'token-expired', () => {
+      captchaToken = '';
+      $('error').textContent = 'Время проверки истекло. Пройдите её повторно.';
     });
   } catch {
     $('error').textContent =
@@ -81,6 +74,7 @@ function mountWidget() {
 
 $('start').addEventListener('click', () => {
   if (sending) return;
+  completed = false;
   $('quiz').hidden = false;
   step = 0;
   render();
@@ -90,9 +84,14 @@ $('start').addEventListener('click', () => {
 $('back').addEventListener('click', () => {
   if (sending) return;
 
-  if (step === 7 && $('person')) {
-    save();
+  if (completed) {
+    completed = false;
+    $('quiz').hidden = true;
+    $('home').scrollIntoView();
+    return;
   }
+
+  save();
 
   if (step > 0) {
     step--;
@@ -152,7 +151,7 @@ function valid() {
 }
 
 async function next() {
-  if (sending) return;
+  if (sending || completed) return;
 
   save();
 
@@ -168,11 +167,11 @@ async function next() {
     return;
   }
 
-  if (!turnstileToken) {
+  if (!captchaToken) {
     $('error').textContent =
       'Дождитесь завершения проверки безопасности.';
 
-    if (widgetId === null && window.turnstile) {
+    if (widgetId === null && window.smartCaptcha) {
       mountWidget();
     }
 
@@ -192,7 +191,7 @@ async function next() {
     phone,
     contactMethod,
     consent,
-    turnstileToken
+    captchaToken
   };
 
   sending = true;
@@ -202,7 +201,7 @@ async function next() {
   $('error').textContent = '';
 
   try {
-    const res = await fetch(WORKER_URL, {
+    const res = await fetch(FUNCTION_URL, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json'
@@ -212,18 +211,19 @@ async function next() {
 
     const data = await res.json();
 
-    if (!res.ok || data.ok !== true) {
+        if (!res.ok || data.success !== true)  {
       throw new Error('Ошибка отправки');
     }
 
     removeWidget();
+    completed = true;
 
     $('answer').innerHTML =
       '<h3>Заявка отправлена!</h3>' +
       '<p>Мы получили ваши ответы и свяжемся с вами выбранным способом.</p>';
 
     $('next').hidden = true;
-    $('back').textContent = 'Назад';
+    $('back').textContent = 'На главную';
 
   } catch {
     $('error').textContent =
@@ -231,10 +231,10 @@ async function next() {
       'Ваши ответы сохранены на этой странице. ' +
       'Попробуйте отправить заявку повторно.';
 
-    turnstileToken = '';
+    captchaToken = '';
 
-    if (widgetId !== null && window.turnstile) {
-      window.turnstile.reset(widgetId);
+    if (widgetId !== null && window.smartCaptcha) {
+      window.smartCaptcha.reset(widgetId);
     }
 
   } finally {
@@ -328,7 +328,7 @@ function render() {
 
       '<p class="hint">Сайт проходит тестирование. Используйте вымышленные данные.</p>' +
 
-      '<div id="turnstile-box" style="margin-top:16px;"></div>';
+      '<div id="smartcaptcha-box" style="margin-top:16px;min-height:100px;"></div>';
   }
 
   $('answer').innerHTML = html;
